@@ -36,6 +36,12 @@ jobs:
           echo "$HOME/.miso/bin" >> "$GITHUB_PATH"
 
       - name: Build
+        # miso builds with the new wasm exception handling (exnref), which
+        # older browsers (e.g., Firefox before 131, Safari before 18.4)
+        # reject: "exnref not enabled".  emcc adds EMCC_CFLAGS after its
+        # other arguments, so this selects the legacy encoding instead.
+        env:
+          EMCC_CFLAGS: -sWASM_LEGACY_EXCEPTIONS=1
         run: miso build
 
       - uses: actions/upload-pages-artifact@v5
