@@ -11,7 +11,7 @@ main = runSlides deck
 
 deck :: [Slide]
 deck =
-  [ bookmark 0 $
+  [ bookmark '0' $
     titleSlideWith
       [ sizedImage "2.6em" "haskell-symbol.svg" ]
       "MicroHs" "A small compiler for Haskell"
@@ -377,7 +377,7 @@ deck =
       , codeLines
           [ "deck :: [Slide]"
           , "deck ="
-          , "  [ bookmark 0 $"
+          , "  [ bookmark '0' $"
           , "    titleSlideWith [sizedImage \"2.6em\" \"haskell-symbol.svg\"]"
           , "      \"MicroHs\" \"A small compiler for Haskell\""
           , "      [author \"Lennart Augustsson\", flow ...]"
@@ -394,7 +394,7 @@ deck =
           ]
       ]
 
-  , bookmark 9 $
+  , bookmark '9' $
     titleSlide "Thank you" "Questions?"
   ]
 

@@ -11,9 +11,9 @@
 --   * next slide: Right, Down, Space, Enter, PageDown
 --   * previous slide: Left, Up, Backspace, PageUp
 --   * first / last slide: Home / End
---   * the slide with bookmark n: the digit n (see 'bookmark')
---   * back to where you were before jumping to a bookmark: B
---   * laser pointer on/off: P (see "Miso.Slides.Pointer")
+--   * the slide with bookmark c: the key c, '0'-'9' or 'a'-'z' (see 'bookmark')
+--   * back to where you were before jumping to a bookmark: B (Shift+B)
+--   * laser pointer on/off: P (Shift+P, see "Miso.Slides.Pointer")
 --
 -- On a touch screen, swipe left for the next slide, and right for the
 -- previous one.
@@ -73,7 +73,7 @@ data Action
   | First
   | Last
   | GoTo Int
-  | Bookmark Int   -- ^ go to the slide with this bookmark
+  | Bookmark Char  -- ^ go to the slide with this bookmark
   | Back           -- ^ go back to where the latest bookmark jump came from
   | TouchStart [(Double, Double)]  -- ^ the fingers on the screen
   | TouchEnd [(Double, Double)]    -- ^ the fingers lifted
@@ -88,7 +88,7 @@ type Html = View () () Model Action
 data Slide = Slide
   { slideLayout    :: MisoString
   , slideContent   :: [Html]
-  , slideBookmarks :: [Int]
+  , slideBookmarks :: [Char]
   }
 
 -- | An ordinary slide with a heading and a body.
@@ -104,11 +104,11 @@ titleSlideWith :: [Html] -> MisoString -> MisoString -> [Html] -> Slide
 titleSlideWith above title sub below =
   Slide "title" (above ++ H.h1_ [] [text title] : H.p_ [P.class_ "subtitle"] [text sub] : below) []
 
--- | Give a slide a bookmark, 0 to 9: the key with that digit jumps to the
--- slide, and B jumps back.  (If two slides have the same bookmark, the
--- first one gets it.)
-bookmark :: Int -> Slide -> Slide
-bookmark n s = s { slideBookmarks = n : slideBookmarks s }
+-- | Give a slide a bookmark, @\'0\'@ to @\'9\'@ or @\'a\'@ to @\'z\'@: that key
+-- jumps to the slide, and Shift+B jumps back.  (If two slides have the same
+-- bookmark, the first one gets it.)
+bookmark :: Char -> Slide -> Slide
+bookmark c s = s { slideBookmarks = c : slideBookmarks s }
 
 -- | The author's name, e.g., under the subtitle of a title slide.
 author :: MisoString -> Html
@@ -189,7 +189,7 @@ runSlides = startApp defaultEvents . slidesApp
 slidesApp :: [Slide] -> App Model Action
 slidesApp slides =
   (component (Model 0 Nothing []) (updateModel (length slides) marks) (viewModel slides))
-    { subs   = [ windowSub "keydown" keycodeDecoder keyAction
+    { subs   = [ windowSub "keydown" keyDecoder keyAction
                , windowSub "touchstart" (touchDecoder "touches") TouchStart
                , windowSub "touchend" (touchDecoder "changedTouches") TouchEnd
                ]
@@ -198,16 +198,37 @@ slidesApp slides =
   where
     marks = [ (b, i) | (i, s) <- zip [0 ..] slides, b <- slideBookmarks s ]
 
-keyAction :: KeyCode -> Action
-keyAction (KeyCode k)
-  | 48 <= k && k <= 57            = Bookmark (k - 48)   -- digits
-  | 96 <= k && k <= 105           = Bookmark (k - 96)   -- digits on the keypad
-  | k == 66                       = Back   -- B
-  | k `elem` [39, 40, 32, 13, 34] = Next   -- right, down, space, enter, page down
-  | k `elem` [37, 38, 8, 33]      = Prev   -- left, up, backspace, page up
-  | k == 36                       = First  -- home
-  | k == 35                       = Last   -- end
-  | otherwise                     = NoOp
+-- | The key of a @keydown@ event, ignoring keystrokes with Ctrl, Meta, or Alt.
+keyDecoder :: Decoder (Maybe MisoString)
+keyDecoder = Decoder
+  { decodeAt = DecodeTarget []
+  , decoder  = withObject "keydown" $ \o -> do
+      ctrl <- o .: "ctrlKey"
+      meta <- o .: "metaKey"
+      alt  <- o .: "altKey"
+      k    <- o .: "key"
+      pure (if ctrl || meta || alt then Nothing else Just k)
+  }
+
+keyAction :: Maybe MisoString -> Action
+keyAction Nothing  = NoOp
+keyAction (Just k) = case (fromMisoString k :: String) of
+  [c] | isBookmarkKey c -> Bookmark c
+  "B"                   -> Back
+  "ArrowRight"          -> Next
+  "ArrowDown"           -> Next
+  " "                   -> Next
+  "Enter"               -> Next
+  "PageDown"            -> Next
+  "ArrowLeft"           -> Prev
+  "ArrowUp"             -> Prev
+  "Backspace"           -> Prev
+  "PageUp"              -> Prev
+  "Home"                -> First
+  "End"                 -> Last
+  _                     -> NoOp
+  where
+    isBookmarkKey c = ('0' <= c && c <= '9') || ('a' <= c && c <= 'z')
 
 -- | The positions of the touches in a list of them, e.g., @touches@.
 touchDecoder :: MisoString -> Decoder [(Double, Double)]
@@ -230,7 +251,7 @@ swipe (x0, y0) (x1, y1)
 
 -- | Update the model, given the number of slides, and the slide of each
 -- bookmark.
-updateModel :: Int -> [(Int, Int)] -> Action -> Effect () () Model Action
+updateModel :: Int -> [(Char, Int)] -> Action -> Effect () () Model Action
 updateModel n marks = \case
   Next   -> move (+ 1)
   Prev   -> move (subtract 1)

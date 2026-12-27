@@ -1,7 +1,7 @@
 {-# LANGUAGE LambdaCase        #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- | A laser pointer: a red blob that follows the mouse and leaves a
--- fading trail.  The @P@ key turns it on and off; while it is on, the
+-- fading trail.  The @P@ (Shift+P) key turns it on and off; while it is on, the
 -- ordinary mouse cursor is hidden, and the slide does not react to the
 -- mouse.
 --
@@ -16,8 +16,8 @@ module Miso.Slides.Pointer
   ) where
 
 import           Miso                (Component (..), DecodeTarget (..), Decoder (..),
-                                      Effect, KeyCode (..), MisoString, View, component,
-                                      key_, keycodeDecoder, modify, mountWithProps_, ms,
+                                      Effect, MisoString, View, component,
+                                      key_, modify, mountWithProps_, ms,
                                       windowSub)
 import           Miso.CSS            (styleInline_)
 import qualified Miso.Html           as H
@@ -65,14 +65,26 @@ maxTrail = 80
 pointerComponent :: Component () Int Model Action
 pointerComponent =
   (component (Model Nothing False 0 [] Nothing []) update view)
-    { subs = [ windowSub "keydown" keycodeDecoder key
+    { subs = [ windowSub "keydown" keyDecoder key
              , windowSub "pointermove" moveDecoder (uncurry Move)
              ]
     , onPropsChanged = Just (\_ _ -> Erase)
     }
   where
-    key (KeyCode 80) = Toggle   -- P
-    key _            = Ignore
+    key (Just "P") = Toggle   -- Shift+P
+    key _          = Ignore
+
+-- | The key of a @keydown@ event, ignoring keystrokes with Ctrl, Meta, or Alt.
+keyDecoder :: Decoder (Maybe MisoString)
+keyDecoder = Decoder
+  { decodeAt = DecodeTarget []
+  , decoder  = withObject "keydown" $ \o -> do
+      ctrl <- o .: "ctrlKey"
+      meta <- o .: "metaKey"
+      alt  <- o .: "altKey"
+      k    <- o .: "key"
+      pure (if ctrl || meta || alt then Nothing else Just k)
+  }
 
 -- | The position of a @pointermove@ event, and whether the left button is
 -- down.  (Looking at the buttons in every move, rather than waiting for a
