@@ -1,5 +1,6 @@
 public/
 dist/
+dist-newstyle/
 .miso/
 .mhscache
 .miso-build.log

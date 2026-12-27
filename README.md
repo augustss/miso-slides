@@ -29,6 +29,7 @@ previous one.
 `P` (Shift+P) turns a laser pointer on and off: a red blob that follows the mouse and
 leaves a fading trail (`Miso.Slides.Pointer`).  Hold the left button down
 while moving it to draw; the drawing stays until the slide changes.
+`F` (Shift+F) toggles fullscreen mode (`Esc` also exits).
 
 ## The library (`Miso.Slides`)
 

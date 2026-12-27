@@ -30,19 +30,33 @@ import           Miso.Slides        (Html)
 -----------------------------------------------------------------------------
 -- Layout
 
--- | Items side by side, centered, e.g., @row [before, \"⇒\", after]@.
+-- | Arrange items side by side, horizontally and vertically centered.
+-- Useful for before/after comparisons:
+--
+-- @
+-- 'row' ['graph' before, "⇒", 'graph' after]
+-- @
 row :: [Html] -> Html
 row = H.div_ [P.class_ "row"]
 
--- | Small text, e.g., a caption in a 'flow' box.
+-- | Render small text (@\<small\>@), e.g., a secondary caption inside a 'flow'
+-- box.
 small :: MisoString -> Html
 small s = H.small_ [] [text s]
 
 -----------------------------------------------------------------------------
 -- Flow charts
 
--- | Boxes connected by arrows, left to right.  The items of each box are
--- stacked vertically.
+-- | Draw boxes connected by right-pointing arrows (@→@), left to right.
+-- Each inner list supplies the items stacked vertically inside one box.
+--
+-- @
+-- 'flow'
+--   [ ["Parse", 'small' "with layout"]
+--   , ["Type check"]
+--   , ["Compile", 'small' "to combinators"]
+--   ]
+-- @
 flow :: [[Html]] -> Html
 flow = H.div_ [P.class_ "flow"] . arrows . map (H.div_ [P.class_ "box"])
   where
@@ -52,8 +66,13 @@ flow = H.div_ [P.class_ "flow"] . arrows . map (H.div_ [P.class_ "box"])
 -----------------------------------------------------------------------------
 -- Fields
 
--- | A row of adjacent boxes, given their widths (one unit is 0.5em of the
--- boxes' text) and contents, e.g., the fields of a machine word.
+-- | Draw a row of adjacent rectangular cells, given @(width, content)@ pairs.
+-- Each width unit is @0.5em@ of the cell text, making this handy for bit
+-- layouts of machine words or headers:
+--
+-- @
+-- 'fields' [(29, "address"), (3, "00")]
+-- @
 fields :: [(Int, Html)] -> Html
 fields = H.div_ [P.class_ "fields"] . map field
   where
@@ -63,16 +82,26 @@ fields = H.div_ [P.class_ "fields"] . map field
 -----------------------------------------------------------------------------
 -- Application graphs
 
--- | An application graph, as the runtime sees it.
+-- | An application graph, as a graph-reduction runtime sees it.
+--
+-- ':@' is left-associative (@infixl 9@), matching normal function application.
+-- Use 'Share' and 'Ref' to draw shared subgraphs or cycles (every 'Ref' name
+-- must have a matching 'Share' in the same graph).
+--
+-- @
+-- -- S f g x ⇒ f x (g x), with x shared and the root updated in place
+-- sAfter :: 'Graph'
+-- sAfter = 'Mark' ('Alloc' ('Leaf' "f" ':@' 'Ref' "x") ':@' 'Alloc' ('Leaf' "g" ':@' 'Share' "x" ('Leaf' "x")))
+-- @
 data Graph
-  = Graph :@ Graph          -- ^ an application of a function to an argument
-  | Ind Graph               -- ^ an indirection node (@.@) pointing to a single target
-  | Leaf MisoString         -- ^ a combinator, constant, or variable
-  | Mark Graph              -- ^ highlight the top node (red, e.g., updated in place)
-  | Alloc Graph             -- ^ highlight the top node as newly allocated (blue)
+  = Graph :@ Graph          -- ^ binary application node (@\@@): function on the left, argument on the right
+  | Ind Graph               -- ^ indirection node (a dot) pointing to a single target
+  | Leaf MisoString         -- ^ leaf label: a combinator, constant, or variable
+  | Mark Graph              -- ^ highlight the top node in red (e.g., updated in place)
+  | Alloc Graph             -- ^ highlight the top node in blue (e.g., newly allocated)
   | Label MisoString Graph  -- ^ attach a small annotation label beside the top node
-  | Share MisoString Graph  -- ^ name a node, so that 'Ref' can point to it
-  | Ref MisoString          -- ^ another edge to the node with this name
+  | Share MisoString Graph  -- ^ bind a name to the top node so 'Ref' or 'graphWithStack' can point to it
+  | Ref MisoString          -- ^ draw an edge to the node named by 'Share'
 infixl 9 :@
 
 data Highlight = Plain | Red | Blue
@@ -164,16 +193,24 @@ layout g = (nodes, edges, width, names)
         in  (p, s2, uncurry Node p AppNode m note : n1 ++ n2, ef : ea : e1 ++ e2, v1 ++ v2)
     y d = (fromIntegral d + 0.5) * levelHeight
 
--- | Draw an application graph.  Applications are drawn as @\@@ nodes,
--- with the function to the left and the argument to the right.
+-- | Render an application 'Graph' as an inline SVG.
+--
+-- Applications are drawn as @\@@ circles with arrows to the function (left)
+-- and argument (right).  Back-edges (cycles) and obstructed 'Ref' edges are
+-- routed smoothly around the outside of the graph.
 graph :: Graph -> Html
 graph = graphWithStack []
 
--- | Draw an application graph with a pointer stack to its left.
--- Each 'Share'-named node listed (from bottom to top of the stack) gets a
--- stack cell on the left with a pointer arrow to that node, and @sp@ points
--- to the last entry.
-graphWithStack :: [MisoString] -> Graph -> Html
+-- | Render an application 'Graph' with a pointer stack column drawn to its
+-- left.
+--
+-- Each name in the list must match a 'Share' node in the graph, ordered from
+-- bottom to top of the stack.  Each entry is drawn as a stack cell with a
+-- pointer arrow to its target node, and an @sp@ arrow points at the top
+-- (last) entry.  Passing @[]@ is equivalent to 'graph'.
+graphWithStack :: [MisoString]  -- ^ 'Share' node names on the stack, bottom to top
+               -> Graph         -- ^ application graph to draw
+               -> Html
 graphWithStack stk g =
   H.div_ [P.class_ "graph"]
     [ S.svg_ [ SP.viewBox_ ("0 0 " <> u fullW <> " " <> u fullH)
@@ -287,7 +324,7 @@ graphWithStack stk g =
                           , SP.stroke_ "#b33", SP.strokeWidth_ "7" ]
                 , arrowHead "#b33" spTip spY 1 0
                 ]
-          in  hdr : openBot : zipWith mkCell [0 ..] stk ++ [spPtr]
+          in  hdr : openBot : zipWith mkCell [0 :: Int ..] stk ++ [spPtr]
     -- An edge stops short of the nodes at its ends, with an arrowhead at
     -- the target end.  Back-edges (cycles) and obstructed Ref edges loop
     -- cleanly around the outside.

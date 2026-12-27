@@ -2,21 +2,38 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Minimal definitions for writing presentation slides with miso.
 --
--- A deck is a list of 'Slide's.  'runSlides' turns it into a miso
+-- A deck is a list of t'Slide's.  'runSlides' turns it into a miso
 -- application that shows one slide at a time, scaled to fit the window
 -- at a 16:9 aspect ratio.
 --
--- Keys:
+-- ==== Quick start
 --
---   * next slide: Right, Down, Space, Enter, PageDown
---   * previous slide: Left, Up, Backspace, PageUp
---   * first / last slide: Home / End
---   * the slide with bookmark c: the key c, '0'-'9' or 'a'-'z' (see 'bookmark')
---   * back to where you were before jumping to a bookmark: B (Shift+B)
---   * laser pointer on/off: P (Shift+P, see "Miso.Slides.Pointer")
+-- @
+-- {\-\# LANGUAGE OverloadedStrings \#-\}
+-- import Miso.Slides
 --
--- On a touch screen, swipe left for the next slide, and right for the
--- previous one.
+-- main :: IO ()
+-- main = 'runSlides'
+--   [ 'bookmark' \'0\' $ 'titleSlide' "My Talk" "A subtitle"
+--   , 'slide' "First point"
+--       [ 'bullets' ["one", "two", 'para' ["three, with ", 'em' "emphasis"]] ]
+--   , 'slide' "Some code"
+--       [ 'codeLines' ["main :: IO ()", "main = putStrLn \\"hello\\""] ]
+--   ]
+-- @
+--
+-- ==== Keyboard and touch controls
+--
+--   * __Next slide:__ Right, Down, Space, Enter, PageDown (or swipe left)
+--   * __Previous slide:__ Left, Up, Backspace, PageUp (or swipe right)
+--   * __First / last slide:__ Home / End
+--   * __Jump to bookmark @c@:__ key @c@, @\'0\'@–@\'9\'@ or @\'a\'@–@\'z\'@ (see 'bookmark')
+--   * __Back from bookmark jump:__ @B@ (Shift+B)
+--   * __Fullscreen on/off:__ @F@ (Shift+F; @Esc@ also exits)
+--   * __Laser pointer on/off:__ @P@ (Shift+P, see "Miso.Slides.Pointer")
+--
+-- For diagrams (flow charts, bit-field layouts, and SVG application graphs),
+-- see "Miso.Slides.Diagram".
 module Miso.Slides
   ( -- * Slides
     Slide (..)
@@ -48,92 +65,132 @@ module Miso.Slides
   , Action (..)
   ) where
 
-import           Miso
-import           Miso.CSS           (styleInline_)
-import qualified Miso.Html          as H
-import qualified Miso.Html.Property as P
-import           Miso.JSON          (withArray, withObject, (.:))
+import           Control.Monad          (unless, void, when)
+import           Data.Maybe             (fromMaybe)
+import           Miso                   hiding (body, go)
+import           Miso.CSS               (styleInline_)
+import qualified Miso.FFI               as FFI
+import qualified Miso.Html              as H
+import qualified Miso.Html.Property     as P
+import           Miso.JSON              (withArray, withObject, (.:))
+import           Miso.Subscription.Util (createSub)
 
 import           Miso.Slides.Pointer (pointer, pointerCSS)
 
 -----------------------------------------------------------------------------
 -- Slides
 
--- | The state of a deck.
+-- | The opaque state of a running slide deck (used by 'slidesApp').
 data Model = Model
   { slideIndex :: Int                     -- ^ the slide shown, from 0
   , swipeFrom  :: Maybe (Double, Double)  -- ^ where a one-finger touch started
   , jumpedFrom :: [Int]                   -- ^ where bookmark jumps came from, latest first
   } deriving (Eq)
 
--- | Navigation actions.
+-- | Navigation and input actions handled by 'slidesApp'.
 data Action
-  = Next
-  | Prev
-  | First
-  | Last
-  | GoTo Int
-  | Bookmark Char  -- ^ go to the slide with this bookmark
-  | Back           -- ^ go back to where the latest bookmark jump came from
-  | TouchStart [(Double, Double)]  -- ^ the fingers on the screen
-  | TouchEnd [(Double, Double)]    -- ^ the fingers lifted
-  | NoOp
+  = Next                           -- ^ advance to the next slide (clamped at the end)
+  | Prev                           -- ^ go back to the previous slide (clamped at 0)
+  | First                          -- ^ jump to the first slide
+  | Last                           -- ^ jump to the last slide
+  | GoTo Int                       -- ^ jump to a 0-based slide index (clamped to valid bounds)
+  | Bookmark Char                  -- ^ jump to the slide tagged with this bookmark key
+  | Back                           -- ^ return to the slide before the latest bookmark jump
+  | Fullscreen                     -- ^ toggle browser fullscreen mode
+  | TouchStart [(Double, Double)]  -- ^ active touch positions @(clientX, clientY)@ on touch start
+  | TouchEnd [(Double, Double)]    -- ^ lifted touch positions @(clientX, clientY)@ on touch end
+  | NoOp                           -- ^ do nothing
   deriving (Show, Eq)
 
--- | Slide content.  'View' has an 'IsString' instance, so with
--- @OverloadedStrings@ a string literal can be used as 'Html'.
+-- | Slide content.  'View' has a 'Data.String.IsString' instance, so with
+-- @OverloadedStrings@ a string literal can be used directly as 'Html', and
+-- any element from @Miso.Html@ can be mixed with the helpers in this module.
 type Html = View () () Model Action
 
--- | A slide: a layout (a CSS class), its content, and its bookmarks.
+-- | A single slide in a deck.
+--
+-- Usually constructed with 'slide', 'titleSlide', or 'titleSlideWith', and
+-- optionally annotated with 'bookmark'.
 data Slide = Slide
-  { slideLayout    :: MisoString
-  , slideContent   :: [Html]
-  , slideBookmarks :: [Char]
+  { slideLayout    :: MisoString  -- ^ CSS class added to the slide container (e.g., @"content"@ or @"title"@)
+  , slideContent   :: [Html]      -- ^ elements rendered inside the slide
+  , slideBookmarks :: [Char]      -- ^ bookmark keys (@\'0\'@–@\'9\'@, @\'a\'@–@\'z\'@) that jump to this slide
   }
 
--- | An ordinary slide with a heading and a body.
-slide :: MisoString -> [Html] -> Slide
+-- | An ordinary content slide with a heading (rendered as @\<h2\>@) and a body.
+-- Uses the @"content"@ CSS layout class.
+slide :: MisoString  -- ^ slide heading
+      -> [Html]      -- ^ body elements
+      -> Slide
 slide title body = Slide "content" (H.h2_ [] [text title] : body) []
 
--- | A slide with a large centered title and a subtitle.
-titleSlide :: MisoString -> MisoString -> Slide
+-- | A centered title slide with a large heading (@\<h1\>@) and a subtitle.
+-- Pass @""@ for the subtitle to omit subtitle text.  Uses the @"title"@ CSS
+-- layout class.
+titleSlide :: MisoString  -- ^ main title
+           -> MisoString  -- ^ subtitle
+           -> Slide
 titleSlide title sub = titleSlideWith [] title sub []
 
--- | A title slide with more content above the title and below the subtitle.
-titleSlideWith :: [Html] -> MisoString -> MisoString -> [Html] -> Slide
+-- | Like 'titleSlide', with extra elements placed above the title (e.g., a
+-- logo via 'sizedImage') and below the subtitle (e.g., 'author' or a
+-- "Miso.Slides.Diagram" diagram).
+--
+-- @
+-- 'titleSlideWith'
+--   [ 'sizedImage' "3em" "logo.svg" ]
+--   "My Talk"
+--   "A subtitle"
+--   [ 'author' "Jane Doe" ]
+-- @
+titleSlideWith :: [Html]      -- ^ elements shown above the title
+               -> MisoString  -- ^ main title
+               -> MisoString  -- ^ subtitle
+               -> [Html]      -- ^ elements shown below the subtitle
+               -> Slide
 titleSlideWith above title sub below =
   Slide "title" (above ++ H.h1_ [] [text title] : H.p_ [P.class_ "subtitle"] [text sub] : below) []
 
--- | Give a slide a bookmark, @\'0\'@ to @\'9\'@ or @\'a\'@ to @\'z\'@: that key
--- jumps to the slide, and Shift+B jumps back.  (If two slides have the same
--- bookmark, the first one gets it.)
+-- | Tag a slide with a bookmark key (@\'0\'@–@\'9\'@ or @\'a\'@–@\'z\'@).
+--
+-- Pressing that key jumps straight to the slide and records the previous slide
+-- on a history stack; pressing Shift+B pops the stack and jumps back.
+-- Multiple bookmarks may be attached to the same slide by composing
+-- 'bookmark'.  If two slides share a bookmark key, the first one wins.
 bookmark :: Char -> Slide -> Slide
 bookmark c s = s { slideBookmarks = c : slideBookmarks s }
 
--- | The author's name, e.g., under the subtitle of a title slide.
+-- | Render an author line (@\<p class="author"\>@), typically placed in the
+-- @below@ section of 'titleSlideWith'.
 author :: MisoString -> Html
 author s = H.p_ [P.class_ "author"] [text s]
 
 -----------------------------------------------------------------------------
 -- Content
 
--- | A paragraph.
+-- | A paragraph (@\<p\>@) containing inline elements, e.g.:
+--
+-- @
+-- 'para' ["Read more in ", 'tt' "Miso.Slides", " or ", 'em' "try the demo", "."]
+-- @
 para :: [Html] -> Html
 para = H.p_ []
 
--- | A bulleted list, one item per element.
+-- | An unordered bulleted list (@\<ul\>@), one @\<li\>@ per element.
 bullets :: [Html] -> Html
 bullets = H.ul_ [] . map (H.li_ [] . pure)
 
--- | A numbered list, one item per element.
+-- | An ordered numbered list (@\<ol\>@), one @\<li\>@ per element.
 numbered :: [Html] -> Html
 numbered = H.ol_ [] . map (H.li_ [] . pure)
 
--- | A preformatted block of code.
+-- | A preformatted block of code (@\<pre\>\<code\>@).
+-- See 'codeLines' when writing multi-line snippets as a list of strings.
 codeBlock :: MisoString -> Html
 codeBlock s = H.pre_ [] [H.code_ [] [text s]]
 
--- | A preformatted block of code, given as a list of lines.
+-- | A preformatted block of code, given as a list of lines joined with
+-- newlines.
 codeLines :: [MisoString] -> Html
 codeLines = codeBlock . mconcat . go
   where
@@ -141,55 +198,76 @@ codeLines = codeBlock . mconcat . go
     go [l]      = [l]
     go (l : ls) = l : "\n" : go ls
 
--- | An image, given its URL.  It is as wide as the slide allows.
+-- | An image (@\<img\>@) given its URL.  Scales to fit the slide width (capped
+-- at 60% of the slide height).  When building with @miso@, place static files
+-- in @static/@ and reference them by filename.
 image :: MisoString -> Html
 image url = H.img_ [P.src_ url]
 
--- | An image with a given height (a CSS length, e.g., @\"3em\"@), and its URL.
-sizedImage :: MisoString -> MisoString -> Html
+-- | An image with an explicit CSS height (e.g., @"3em"@ or @"40%"@) and URL,
+-- preserving its aspect ratio.
+sizedImage :: MisoString  -- ^ CSS @height@ value (e.g., @"3em"@)
+           -> MisoString  -- ^ image URL
+           -> Html
 sizedImage h url = H.img_ [P.src_ url, P.class_ "sized", styleInline_ ("height: " <> h)]
 
--- | Side-by-side columns of equal width.
+-- | Lay out groups of elements as side-by-side columns of equal width.
 columns :: [[Html]] -> Html
 columns = H.div_ [P.class_ "columns"] . map (H.div_ [P.class_ "column"])
 
--- | A table, given a header row (which may be empty) and the rows.
-table :: [Html] -> [[Html]] -> Html
+-- | A table with an optional header row and a list of body rows.
+--
+-- Pass @[]@ for the header row to omit @\<thead\>@.  The first cell of each
+-- body row is styled bold by default.
+table :: [Html]    -- ^ header cells (empty for no header)
+      -> [[Html]]  -- ^ body rows
+      -> Html
 table hdr rows = H.table_ [] (thead ++ [H.tbody_ [] (map (row H.td_) rows)])
   where
     thead | null hdr  = []
           | otherwise = [H.thead_ [] [row H.th_ hdr]]
     row cell = H.tr_ [] . map (cell [] . pure)
 
--- | Emphasized text.
+-- | Emphasized (italic) inline text (@\<em\>@).
 em :: MisoString -> Html
 em s = H.em_ [] [text s]
 
--- | Strong text.
+-- | Strong (bold) inline text (@\<strong\>@).
 strong :: MisoString -> Html
 strong s = H.strong_ [] [text s]
 
--- | Inline code.
+-- | Monospace inline code (@\<code\>@).
 tt :: MisoString -> Html
 tt s = H.code_ [] [text s]
 
--- | A hyperlink: @link url label@.
-link :: MisoString -> MisoString -> Html
+-- | A hyperlink (@\<a href=...\>@): @link url label@.
+link :: MisoString  -- ^ target URL (@href@)
+     -> MisoString  -- ^ visible link text
+     -> Html
 link url s = H.a_ [P.href_ url] [text s]
 
 -----------------------------------------------------------------------------
 -- Running
 
--- | Run a deck as a miso application.
+-- | Run a deck of slides as a miso application using 'slidesApp' and
+-- 'defaultEvents'.
 runSlides :: [Slide] -> IO ()
 runSlides = startApp defaultEvents . slidesApp
 
--- | The miso application for a deck, in case you want to customize it
--- (e.g., add your own 'styles').
+-- | Build the miso 'App' for a deck without starting it, so you can customize
+-- it before passing it to 'startApp' (for example, to append extra CSS rules):
+--
+-- @
+-- main :: IO ()
+-- main = 'startApp' 'defaultEvents' $
+--   let app = 'slidesApp' deck
+--   in  app { 'styles' = 'styles' app ++ ['Style' myExtraCSS] }
+-- @
 slidesApp :: [Slide] -> App Model Action
 slidesApp slides =
   (component (Model 0 Nothing []) (updateModel (length slides) marks) (viewModel slides))
     { subs   = [ windowSub "keydown" keyDecoder keyAction
+               , fullscreenSub
                , windowSub "touchstart" (touchDecoder "touches") TouchStart
                , windowSub "touchend" (touchDecoder "changedTouches") TouchEnd
                ]
@@ -197,6 +275,51 @@ slidesApp slides =
     }
   where
     marks = [ (b, i) | (i, s) <- zip [0 ..] slides, b <- slideBookmarks s ]
+
+-- | Listen for Shift+F directly in the DOM @keydown@ callback so that
+-- @requestFullscreen()@ runs synchronously inside the user gesture
+-- (required by Safari and other strict browsers).
+fullscreenSub :: Sub model action
+fullscreenSub = createSub acquire release
+  where
+    acquire = do
+      win <- jsg "window"
+      cb  <- FFI.addEventListener win "keydown" $ \e -> do
+        ctrl <- fromMaybe False <$> (fromJSVal =<< e ! "ctrlKey")
+        meta <- fromMaybe False <$> (fromJSVal =<< e ! "metaKey")
+        alt  <- fromMaybe False <$> (fromJSVal =<< e ! "altKey")
+        k    <- e ! "key"
+        len  <- fromMaybe (0 :: Int) <$> (fromJSVal =<< k ! "length")
+        ch   <- if len == 1
+                  then fromMaybe (0 :: Int) <$> (fromJSVal =<< (k # "charCodeAt" $ [0 :: Int]))
+                  else pure 0
+        when (not (ctrl || meta || alt) && ch == 70)
+          toggleFullscreen
+      pure (win, cb)
+    release (win, cb) = FFI.removeEventListener win "keydown" cb
+
+-- | Toggle browser fullscreen mode on the document root, with WebKit
+-- fallbacks for Safari.
+toggleFullscreen :: IO ()
+toggleFullscreen = do
+  doc  <- jsg "document"
+  el   <- doc ! "fullscreenElement"
+  wel  <- doc ! "webkitFullscreenElement"
+  inFS <- (||) <$> isPresent el <*> isPresent wel
+  if inFS
+    then exitFS doc
+    else FFI.requestFullscreen
+  where
+    isPresent v = not <$> ((||) <$> isNull v <*> isUndefined v)
+    exitFS doc = do
+      efs   <- doc ! "exitFullscreen"
+      undef <- isUndefined efs
+      if undef
+        then do
+          wefs   <- doc ! "webkitExitFullscreen"
+          wundef <- isUndefined wefs
+          unless wundef $ void $ doc # "webkitExitFullscreen" $ ()
+        else void $ doc # "exitFullscreen" $ ()
 
 -- | The key of a @keydown@ event, ignoring keystrokes with Ctrl, Meta, or Alt.
 keyDecoder :: Decoder (Maybe MisoString)
@@ -265,6 +388,7 @@ updateModel n marks = \case
   Back -> modify (\m -> case jumpedFrom m of
                           i : is -> m { slideIndex = i, jumpedFrom = is }
                           []     -> m)
+  Fullscreen -> sync_ toggleFullscreen
   -- Only a one-finger touch can be a swipe; with two it is, e.g., a pinch.
   TouchStart [p] -> modify (\m -> m { swipeFrom = Just p })
   TouchStart _   -> modify (\m -> m { swipeFrom = Nothing })
@@ -276,6 +400,7 @@ updateModel n marks = \case
       _                                         -> pure ()
   NoOp   -> pure ()
   where
+    move :: (Int -> Int) -> Effect () () Model Action
     move f = modify (\m -> m { slideIndex = max 0 (min (n - 1) (f (slideIndex m))) })
 
 viewModel :: [Slide] -> Model -> Html
@@ -298,6 +423,7 @@ viewModel slides m =
 slidesCSS :: MisoString
 slidesCSS = mconcat
   [ "html, body { margin: 0; height: 100%; overflow: hidden; background: #222; }"
+  , ":fullscreen, ::backdrop { background: #222; }"
   , ".deck { position: fixed; inset: 0; display: flex;"
   , "        align-items: center; justify-content: center; }"
     -- The slide is the largest 16:9 box that fits the window, and all

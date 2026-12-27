@@ -15,7 +15,8 @@ module Miso.Slides.Pointer
   , pointerCSS
   ) where
 
-import           Miso                (Component (..), DecodeTarget (..), Decoder (..),
+import           Miso                (Component (onPropsChanged, subs),
+                                      DecodeTarget (..), Decoder (..),
                                       Effect, MisoString, View, component,
                                       key_, modify, mountWithProps_, ms,
                                       windowSub)
@@ -26,8 +27,14 @@ import           Miso.JSON           (withObject, (.:))
 import qualified Miso.Svg            as S
 import qualified Miso.Svg.Property   as SP
 
--- | The pointer, to be put anywhere in a view, given the current slide
--- number.  When the number changes, what has been drawn is erased.
+-- | Mount the laser pointer overlay inside a miso view.
+--
+-- Pass the current slide number (or any 'Int' that changes when the slide
+-- changes): whenever the value changes, all freehand drawings are erased.
+--
+-- 'Miso.Slides.slidesApp' already mounts 'pointer' and installs 'pointerCSS'.
+-- If you mount 'pointer' in a custom application, include @'Miso.Style' 'pointerCSS'@
+-- in your app's @styles@.
 pointer :: Int -> View () props model action
 pointer slideNo = mountWithProps_ "pointer" slideNo pointerComponent
 
@@ -167,8 +174,9 @@ pointerOnCSS = mconcat
   , "body > * { pointer-events: none; }"
   ]
 
--- | The pointer's style sheet.  The blob's size is relative to the size of
--- a slide.  Each trail segment narrows and fades as it gets older.
+-- | The pointer's CSS style sheet, to be included via @'Miso.Style' 'pointerCSS'@
+-- in the enclosing miso application's @styles@.  The blob's size scales with
+-- the slide dimensions, and each trail segment narrows and fades as it ages.
 pointerCSS :: MisoString
 pointerCSS = mconcat
   [ ".pointer { --pw: calc(min(100vw, 100vh * 16 / 9) / 60);"
